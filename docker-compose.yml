@@ -1,0 +1,46 @@
+# Compose stack for full reproducibility: PostGIS + the analysis pipeline.
+#
+#   docker compose run --rm pipeline                  # full run
+#   docker compose run --rm pipeline --skip-composites # reuse rasters on disk
+#   docker compose up -d postgis && docker compose run --rm pipeline
+#
+# The pipeline talks to PostGIS over the compose network, so SWUHI_DB_HOST is
+# the service name rather than localhost.
+
+services:
+  postgis:
+    image: imresamu/postgis:16-3.4
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-swuhi}
+      POSTGRES_DB: swuhi
+    ports:
+      - "55432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d swuhi"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  pipeline:
+    build: .
+    # Run as the invoking host user so the bind-mounted data/ and maps/ stay
+    # writable without chmod-ing the host directories.
+    user: "${UID:-1000}:${GID:-1000}"
+    depends_on:
+      postgis:
+        condition: service_healthy
+    environment:
+      SWUHI_DB_HOST: postgis
+      SWUHI_DB_PORT: "5432"
+      SWUHI_DB_PASSWORD: ${POSTGRES_PASSWORD:-swuhi}
+      LOG_FORMAT: ${LOG_FORMAT:-text}
+    volumes:
+      - ./data:/app/data
+      - ./maps:/app/maps
+    # Entrypoint is `swuhi`; args come from the command line.
+    command: []
+
+volumes:
+  pgdata:

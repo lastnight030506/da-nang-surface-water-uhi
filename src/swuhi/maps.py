@@ -11,24 +11,28 @@ import json
 import matplotlib
 
 matplotlib.use("Agg")
-import geopandas as gpd  # noqa: E402
-import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
-import rasterio  # noqa: E402
-import matplotlib.patheffects as pe  # noqa: E402
-from matplotlib.colors import ListedColormap  # noqa: E402
-from matplotlib.patches import Patch  # noqa: E402
+import matplotlib.patheffects as pe
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import rasterio
+from matplotlib.colors import ListedColormap
+from matplotlib.patches import Patch
 
-from . import boundaries, composites, config  # noqa: E402
+from . import boundaries, composites, config, log
 
-plt.rcParams.update({
-    "font.family": "DejaVu Sans",
-    "figure.dpi": 150,
-    "savefig.dpi": 200,
-    "axes.titlesize": 11,
-    "axes.titleweight": "bold",
-    "figure.facecolor": "white",
-})
+log_ = log.get("maps")
+
+plt.rcParams.update(
+    {
+        "font.family": "DejaVu Sans",
+        "figure.dpi": 150,
+        "savefig.dpi": 200,
+        "axes.titlesize": 11,
+        "axes.titleweight": "bold",
+        "figure.facecolor": "white",
+    }
+)
 
 LC_COLORS = ["#00000000", "#2f7fbf", "#2f7d3a", "#b3452f", "#c8bda6"]
 LC_LABELS = ["No data", "Water", "Vegetation", "Built-up", "Other"]
@@ -36,13 +40,11 @@ LC_LABELS = ["No data", "Water", "Vegetation", "Built-up", "Other"]
 
 def _grid():
     """Extent in AOI CRS for imshow, plus the boundary overlay in that CRS."""
-    from odc.geo.geobox import GeoBox
     from odc.geo import CRS
+    from odc.geo.geobox import GeoBox
 
-    gb = GeoBox.from_bbox(boundaries.bbox_utm(), CRS(config.AOI_CRS),
-                          resolution=config.RESOLUTION)
-    extent = (gb.boundingbox.left, gb.boundingbox.right,
-              gb.boundingbox.bottom, gb.boundingbox.top)
+    gb = GeoBox.from_bbox(boundaries.bbox_utm(), CRS(config.AOI_CRS), resolution=config.RESOLUTION)
+    extent = (gb.boundingbox.left, gb.boundingbox.right, gb.boundingbox.bottom, gb.boundingbox.top)
     gdf = boundaries.load().to_crs(config.AOI_CRS)
     return extent, gdf
 
@@ -53,7 +55,7 @@ def _read(sensor: str, season: str, year: int) -> dict[str, np.ndarray] | None:
         return None
     with rasterio.open(p) as src:
         # Named by contract order, not by band description (see composites.open_one).
-        names = list(composites.BANDS[:src.count])
+        names = list(composites.BANDS[: src.count])
         return {n: src.read(i) for i, n in enumerate(names, start=1)}
 
 
@@ -64,8 +66,13 @@ def _overlay(ax, gdf, *, labels: bool = True, lw: float = 0.7) -> None:
         for _, row in gdf.iterrows():
             pt = row.geometry.representative_point()
             ax.annotate(
-                row["name"], (pt.x, pt.y), ha="center", va="center", fontsize=5.5,
-                color="white", weight="bold",
+                row["name"],
+                (pt.x, pt.y),
+                ha="center",
+                va="center",
+                fontsize=5.5,
+                color="white",
+                weight="bold",
                 path_effects=[pe.withStroke(linewidth=2.0, foreground="#1b1b1b")],
             )
 
@@ -96,16 +103,33 @@ def _ticks(ax, extent) -> None:
     km = 5
     x1 = extent[1] - (extent[1] - extent[0]) * 0.04
     y0 = extent[2] + (extent[3] - extent[2]) * 0.05
-    ax.plot([x1 - km * 1000, x1], [y0, y0], color="white", lw=3.0, solid_capstyle="butt",
-            path_effects=[pe.withStroke(linewidth=5.5, foreground="#1b1b1b")], zorder=6)
-    ax.annotate(f"{km} km", xy=(x1 - km * 500, y0), xytext=(0, 7),
-                textcoords="offset points", ha="center", va="bottom",
-                fontsize=7, color="white", weight="bold", zorder=7,
-                path_effects=[pe.withStroke(linewidth=2.2, foreground="#1b1b1b")])
+    ax.plot(
+        [x1 - km * 1000, x1],
+        [y0, y0],
+        color="white",
+        lw=3.0,
+        solid_capstyle="butt",
+        path_effects=[pe.withStroke(linewidth=5.5, foreground="#1b1b1b")],
+        zorder=6,
+    )
+    ax.annotate(
+        f"{km} km",
+        xy=(x1 - km * 500, y0),
+        xytext=(0, 7),
+        textcoords="offset points",
+        ha="center",
+        va="bottom",
+        fontsize=7,
+        color="white",
+        weight="bold",
+        zorder=7,
+        path_effects=[pe.withStroke(linewidth=2.2, foreground="#1b1b1b")],
+    )
 
 
-def fig_lst_comparison(year_a: int = 2020, year_b: int = 2026, season: str = "dry",
-                       out: str | None = None) -> str | None:
+def fig_lst_comparison(
+    year_a: int = 2020, year_b: int = 2026, season: str = "dry", out: str | None = None
+) -> str | None:
     """Land surface temperature, dry season, year A vs year B, plus the delta."""
     a = _read("ls", season, year_a)
     b = _read("ls", season, year_b)
@@ -114,20 +138,30 @@ def fig_lst_comparison(year_a: int = 2020, year_b: int = 2026, season: str = "dr
 
     extent, gdf = _grid()
     inside = _district_mask(a["lst_c"].shape)
-    clip = lambda v: np.where(inside, v, np.nan)
+
+    def clip(v: np.ndarray) -> np.ndarray:
+        return np.where(inside, v, np.nan)
+
     vmin, vmax = 24, 48
     fig, axes = plt.subplots(1, 3, figsize=(15, 5.4))
 
     for ax, data, title in ((axes[0], a, f"{year_a}"), (axes[1], b, f"{year_b}")):
-        im = ax.imshow(clip(data["lst_c"]), cmap="inferno", vmin=vmin, vmax=vmax,
-                       extent=extent, interpolation="nearest")
+        im = ax.imshow(
+            clip(data["lst_c"]),
+            cmap="inferno",
+            vmin=vmin,
+            vmax=vmax,
+            extent=extent,
+            interpolation="nearest",
+        )
         _overlay(ax, gdf)
         _style(ax, f"LST — dry season {title}", extent)
 
     # Difference of the clipped fields, so ocean pixels (NaN) stay blank.
     diff = clip(b["lst_c"]) - clip(a["lst_c"])
-    im2 = axes[2].imshow(diff, cmap="RdBu_r", vmin=-6, vmax=6, extent=extent,
-                         interpolation="nearest")
+    im2 = axes[2].imshow(
+        diff, cmap="RdBu_r", vmin=-6, vmax=6, extent=extent, interpolation="nearest"
+    )
     _overlay(axes[2], gdf)
     _style(axes[2], f"Change {year_b} − {year_a}", extent)
 
@@ -136,8 +170,7 @@ def fig_lst_comparison(year_a: int = 2020, year_b: int = 2026, season: str = "dr
 
     # Inset colourbars: children of their axes, so tight_layout can still see
     # the only real axes and does not leave a colourbar-sized hole.
-    for ax, mappable, label in ((axes[1], im, "LST (°C)"),
-                                (axes[2], im2, "Δ LST (°C)")):
+    for ax, mappable, label in ((axes[1], im, "LST (°C)"), (axes[2], im2, "Δ LST (°C)")):
         cax = ax.inset_axes((0.0, -0.10, 1.0, 0.035))
         cb = fig.colorbar(mappable, cax=cax, orientation="horizontal")
         cb.set_label(label, fontsize=8)
@@ -149,7 +182,11 @@ def fig_lst_comparison(year_a: int = 2020, year_b: int = 2026, season: str = "dr
         f"Da Nang urban heat — Landsat 8/9 land surface temperature, dry season (Feb–Apr) "
         f"{year_a} vs {year_b}\nmedian of clear scenes, clipped to district boundaries   ·   "
         f"{n_a / 1000:.0f}k / {n_b / 1000:.0f}k valid 20 m pixels",
-        fontsize=10, x=0.008, ha="left", va="top", y=0.995,
+        fontsize=10,
+        x=0.008,
+        ha="left",
+        va="top",
+        y=0.995,
     )
     fig.tight_layout(rect=(0, 0, 1, 0.955))
 
@@ -171,14 +208,15 @@ def _district_mask(shape) -> np.ndarray:
 
     from .zonal import district_raster
 
-    x0, y0, x1, y1 = boundaries.bbox_utm()
+    x0, _y0, _x1, y1 = boundaries.bbox_utm()
     transform = from_origin(x0, y1, config.RESOLUTION, config.RESOLUTION)
     dmap, _ = district_raster(shape, transform)
     return dmap > 0
 
 
-def fig_water_seasonality(year: int = 2026, sensor: str = "s2",
-                          out: str | None = None) -> str | None:
+def fig_water_seasonality(
+    year: int = 2026, sensor: str = "s2", out: str | None = None
+) -> str | None:
     """Wet vs dry surface water for one year, plus the gain/loss map."""
     wet = _read(sensor, "wet", year)
     dry = _read(sensor, "dry", year)
@@ -199,9 +237,14 @@ def fig_water_seasonality(year: int = 2026, sensor: str = "s2",
 
     fig, axes = plt.subplots(1, 2, figsize=(13.2, 6.2), gridspec_kw={"width_ratios": [1.55, 1]})
 
-    axes[0].imshow(code, cmap=ListedColormap(
-        ["#ffffff", "#2f7fbf", "#43a8c4", "#d1704a", "#f2f0eb"]), vmin=-0.5, vmax=4.5,
-        extent=extent, interpolation="nearest")
+    axes[0].imshow(
+        code,
+        cmap=ListedColormap(["#ffffff", "#2f7fbf", "#43a8c4", "#d1704a", "#f2f0eb"]),
+        vmin=-0.5,
+        vmax=4.5,
+        extent=extent,
+        interpolation="nearest",
+    )
     _overlay(axes[0], gdf)
     _style(axes[0], f"Surface water: dry (Feb–Apr) vs wet (Sep–Nov) {year}", extent)
 
@@ -212,12 +255,15 @@ def fig_water_seasonality(year: int = 2026, sensor: str = "s2",
             Patch(facecolor="#43a8c4", label="Wet season only"),
             Patch(facecolor="#d1704a", label="Dry season only (residual)"),
         ],
-        loc="lower left", fontsize=6.5, framealpha=0.92, ncol=2,
+        loc="lower left",
+        fontsize=6.5,
+        framealpha=0.92,
+        ncol=2,
     )
     _ticks(axes[0], extent)
 
     # Per-district water area, dry vs wet.
-    stats = _district_water(wet, dry)
+    stats = _district_water(wet, dry, sensor, year)
     ax = axes[1]
     y = np.arange(len(stats))
     ax.barh(y - 0.19, stats["dry_km2"], height=0.36, color="#d1704a", label="Dry season")
@@ -233,14 +279,18 @@ def fig_water_seasonality(year: int = 2026, sensor: str = "s2",
         ax.spines[s].set_visible(False)
     ax.legend(fontsize=7, loc="lower right")
 
-    gain_km2 = int((code == 2).sum()) * (config.RESOLUTION ** 2 / 1e6)
-    loss_km2 = int((code == 3).sum()) * (config.RESOLUTION ** 2 / 1e6)
+    gain_km2 = int((code == 2).sum()) * (config.RESOLUTION**2 / 1e6)
+    loss_km2 = int((code == 3).sum()) * (config.RESOLUTION**2 / 1e6)
     fig.suptitle(
         f"Da Nang surface-water dynamics {year} · "
         f"mNDWI>{config.WATER_MNDWI_THRESHOLD:.2f}, NDVI<{config.WATER_NDVI_MAX:.2f} "
         f"on the median composite · inside district boundaries only\n"
         f"wet-season-only water {gain_km2:.1f} km²  ·  dry-season-only residual {loss_km2:.1f} km²",
-        fontsize=9.5, x=0.008, ha="left", va="top", y=0.99,
+        fontsize=9.5,
+        x=0.008,
+        ha="left",
+        va="top",
+        y=0.99,
     )
     fig.tight_layout(rect=(0, 0, 1, 0.93))
     out = out or str(config.MAPS / f"water_{sensor}_{year}.png")
@@ -249,10 +299,8 @@ def fig_water_seasonality(year: int = 2026, sensor: str = "s2",
     return out
 
 
-def _district_water(wet: dict, dry: dict) -> "object":
-    import pandas as pd
-
-    with rasterio.open(composites.path("s2", "wet", 2026)) as src:
+def _district_water(wet: dict, dry: dict, sensor: str, year: int) -> pd.DataFrame:
+    with rasterio.open(composites.path(sensor, "wet", year)) as src:
         transform, shape = src.transform, (src.height, src.width)
     from .zonal import district_raster
 
@@ -262,12 +310,14 @@ def _district_water(wet: dict, dry: dict) -> "object":
     rows = []
     for idx, did in enumerate(ids, start=1):
         sel = dmap == idx
-        rows.append({
-            "district_id": did,
-            "name": gdf.loc[did, "name"],
-            "dry_km2": float((np.nan_to_num(dry["water"])[sel] == 1).sum() * pixel_km2),
-            "wet_km2": float((np.nan_to_num(wet["water"])[sel] == 1).sum() * pixel_km2),
-        })
+        rows.append(
+            {
+                "district_id": did,
+                "name": gdf.loc[did, "name"],
+                "dry_km2": float((np.nan_to_num(dry["water"])[sel] == 1).sum() * pixel_km2),
+                "wet_km2": float((np.nan_to_num(wet["water"])[sel] == 1).sum() * pixel_km2),
+            }
+        )
     return pd.DataFrame(rows)
 
 
@@ -291,13 +341,25 @@ def fig_landcover(year: int = 2026, sensor: str = "s2", out: str | None = None) 
     fig, axes = plt.subplots(1, panels, figsize=(7.4 * panels, 6.0))
     axes = np.atleast_1d(axes)
 
-    axes[0].imshow(np.where(inside, cur["lc"], 0), cmap=ListedColormap(LC_COLORS),
-                   vmin=-0.5, vmax=4.5, extent=extent, interpolation="nearest")
+    axes[0].imshow(
+        np.where(inside, cur["lc"], 0),
+        cmap=ListedColormap(LC_COLORS),
+        vmin=-0.5,
+        vmax=4.5,
+        extent=extent,
+        interpolation="nearest",
+    )
     _overlay(axes[0], gdf)
     _style(axes[0], f"Land cover \u2014 dry season {year}", extent)
     axes[0].legend(
-        handles=[Patch(facecolor=c, label=l) for c, l in zip(LC_COLORS[1:], LC_LABELS[1:])],
-        loc="lower left", fontsize=6.5, framealpha=0.92, ncol=2,
+        handles=[
+            Patch(facecolor=c, label=lbl)
+            for c, lbl in zip(LC_COLORS[1:], LC_LABELS[1:], strict=True)
+        ],
+        loc="lower left",
+        fontsize=6.5,
+        framealpha=0.92,
+        ncol=2,
     )
 
     if base is not None:
@@ -305,8 +367,8 @@ def fig_landcover(year: int = 2026, sensor: str = "s2", out: str | None = None) 
 
         from .zonal import district_raster
 
-        px_km2 = config.RESOLUTION ** 2 / 1e6
-        x0, y0, x1, y1 = boundaries.bbox_utm()
+        px_km2 = config.RESOLUTION**2 / 1e6
+        x0, _y0, _x1, y1 = boundaries.bbox_utm()
         tr = from_origin(x0, y1, config.RESOLUTION, config.RESOLUTION)
         dmap, ids = district_raster(cur["lc"].shape, tr)
         gdf_idx = gdf.set_index("district_id")
@@ -341,7 +403,11 @@ def fig_landcover(year: int = 2026, sensor: str = "s2", out: str | None = None) 
     fig.suptitle(
         "Da Nang land cover \u00b7 Sentinel-2 20 m \u00b7 built/bare = NDBI>0 and NDVI<0.2\n"
         "'built-up' includes bare soil and construction sites \u2014 see README caveat",
-        fontsize=9.5, x=0.008, ha="left", va="top", y=0.99,
+        fontsize=9.5,
+        x=0.008,
+        ha="left",
+        va="top",
+        y=0.99,
     )
     fig.tight_layout(rect=(0, 0, 1, 0.90))
     out = out or str(config.MAPS / f"landcover_{year}.png")
@@ -357,14 +423,15 @@ def fig_index_panels(season: str = "dry", year: int = 2026, out: str | None = No
         return None
     extent, gdf = _grid()
     fig, axes = plt.subplots(1, 4, figsize=(19, 5.0))
-    specs = [("ndvi", "NDVI \u2014 vegetation", "YlGn", -0.1, 0.9),
-             ("ndbi", "NDBI \u2014 built-up / bare", "YlOrBr", -0.5, 0.3),
-             ("ndwi", "NDWI \u2014 fails on turbid water", "Blues", -0.8, 0.4),
-             ("mndwi", "mNDWI \u2014 the water rule", "Blues", -0.8, 0.4)]
-    for ax, (band, title, cmap, lo, hi) in zip(axes, specs):
+    specs = [
+        ("ndvi", "NDVI \u2014 vegetation", "YlGn", -0.1, 0.9),
+        ("ndbi", "NDBI \u2014 built-up / bare", "YlOrBr", -0.5, 0.3),
+        ("ndwi", "NDWI \u2014 fails on turbid water", "Blues", -0.8, 0.4),
+        ("mndwi", "mNDWI \u2014 the water rule", "Blues", -0.8, 0.4),
+    ]
+    for ax, (band, title, cmap, lo, hi) in zip(axes, specs, strict=True):
         grid = np.where(_district_mask(d[band].shape), d[band], np.nan)
-        im = ax.imshow(grid, cmap=cmap, vmin=lo, vmax=hi, extent=extent,
-                       interpolation="nearest")
+        im = ax.imshow(grid, cmap=cmap, vmin=lo, vmax=hi, extent=extent, interpolation="nearest")
         _overlay(ax, gdf, labels=False)
         _style(ax, title, extent)
         fig.colorbar(im, ax=ax, fraction=0.035, pad=0.01)
@@ -373,7 +440,11 @@ def fig_index_panels(season: str = "dry", year: int = 2026, out: str | None = No
         f"Sentinel-2 spectral indices \u00b7 {season} season {year} \u00b7 20 m median composite\n"
         "NDWI (green/NIR) and mNDWI (green/SWIR) agree on Sentinel-2, but on Landsat in the wet "
         "season NDWI drops to 164 km\u00b2 where mNDWI gives 350 \u2014 mNDWI is what the mask uses",
-        fontsize=9.5, x=0.008, ha="left", va="top", y=0.99,
+        fontsize=9.5,
+        x=0.008,
+        ha="left",
+        va="top",
+        y=0.99,
     )
     fig.tight_layout(rect=(0, 0, 1, 0.88))
     out = out or str(config.MAPS / f"indices_{season}_{year}.png")
@@ -386,7 +457,6 @@ def interactive(year: int = 2026, out: str | None = None) -> str | None:
     """Folium map with index overlays and district tooltips."""
     import folium
     from folium import raster_layers
-    from PIL import Image
 
     d = _read("s2", "dry", year)
     if d is None:
@@ -394,13 +464,14 @@ def interactive(year: int = 2026, out: str | None = None) -> str | None:
 
     gdf = boundaries.load()
     centroid = gdf.to_crs(4326).union_all().centroid
-    m = folium.Map(location=[centroid.y, centroid.x], zoom_start=11,
-                   tiles=None, control_scale=True)
+    m = folium.Map(location=[centroid.y, centroid.x], zoom_start=11, tiles=None, control_scale=True)
 
     folium.TileLayer(
         tiles="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/"
-              "MapServer/tile/{z}/{y}/{x}",
-        attr="Esri World Imagery", name="Satellite (Esri)", max_zoom=18,
+        "MapServer/tile/{z}/{y}/{x}",
+        attr="Esri World Imagery",
+        name="Satellite (Esri)",
+        max_zoom=18,
     ).add_to(m)
     folium.TileLayer("OpenStreetMap", name="OpenStreetMap").add_to(m)
 
@@ -415,18 +486,26 @@ def interactive(year: int = 2026, out: str | None = None) -> str | None:
         _colorise(d[band], cmap, lo, hi, png)
         raster_layers.ImageOverlay(
             image=str(png),
-            bounds=[[gdf.total_bounds[1], gdf.total_bounds[0]],
-                    [gdf.total_bounds[3], gdf.total_bounds[2]]],
-            opacity=0.65, name=name,
+            bounds=[
+                [gdf.total_bounds[1], gdf.total_bounds[0]],
+                [gdf.total_bounds[3], gdf.total_bounds[2]],
+            ],
+            opacity=0.65,
+            name=name,
         ).add_to(m)
 
     folium.GeoJson(
         json.loads(gdf.to_json()),
         name="Districts",
-        style_function=lambda _: {"fillColor": "#000000", "fillOpacity": 0,
-                                  "color": "#ffffff", "weight": 1.6},
+        style_function=lambda _: {
+            "fillColor": "#000000",
+            "fillOpacity": 0,
+            "color": "#ffffff",
+            "weight": 1.6,
+        },
         tooltip=folium.GeoJsonTooltip(
-            fields=["name", "area_km2"], aliases=["District", "Area (km²)"], sticky=False),
+            fields=["name", "area_km2"], aliases=["District", "Area (km²)"], sticky=False
+        ),
     ).add_to(m)
 
     for _, row in stats.iterrows():
@@ -435,8 +514,13 @@ def interactive(year: int = 2026, out: str | None = None) -> str | None:
         geom = gdf[gdf.district_id == row.district_id].to_crs(4326).geometry.iloc[0]
         pt = geom.representative_point()
         folium.CircleMarker(
-            location=[pt.y, pt.x], radius=4, color="#ffffff", weight=1,
-            fill=True, fill_color="#b3452f", fill_opacity=0.9,
+            location=[pt.y, pt.x],
+            radius=4,
+            color="#ffffff",
+            weight=1,
+            fill=True,
+            fill_color="#b3452f",
+            fill_opacity=0.9,
             tooltip=f"{row['name']}: LST {row['lst_mean_c']:.1f} °C",
         ).add_to(m)
 
@@ -456,8 +540,7 @@ def _colorise(arr: np.ndarray, cmap: str, lo: float, hi: float, path) -> None:
     Image.fromarray(rgba, mode="RGBA").save(path)
 
 
-def _district_summary(year: int):
-    import pandas as pd
+def _district_summary(year: int) -> pd.DataFrame:
 
     p = config.STATS / "district_stats.csv"
     if not p.exists():
@@ -470,16 +553,31 @@ def _district_summary(year: int):
 
 def build_all() -> list[str]:
     made = []
-    for fn in (fig_lst_comparison, fig_water_seasonality, fig_landcover, fig_index_panels,
-               interactive):
+    for fn in (
+        fig_lst_comparison,
+        fig_water_seasonality,
+        fig_landcover,
+        fig_index_panels,
+        interactive,
+    ):
         try:
             p = fn()
             if p:
                 made.append(p)
-        except Exception as exc:  # one failed panel must not kill the rest
-            print(f"[maps] {fn.__name__} failed: {exc}")
+        except Exception as exc:
+            log_.error(
+                f"{fn.__name__} failed: {type(exc).__name__}: {exc}",
+                extra={"stage": "maps"},
+                exc_info=True,
+            )
     return made
 
 
+def main() -> int:
+    for p in build_all():
+        print(p)
+    return 0
+
+
 if __name__ == "__main__":
-    print("\n".join(build_all()))
+    raise SystemExit(main())

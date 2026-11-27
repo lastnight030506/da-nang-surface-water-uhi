@@ -19,7 +19,7 @@ import rioxarray  # noqa: F401  (registers the .rio accessor)
 import xarray as xr
 from dask.diagnostics import ProgressBar
 
-from . import config, stac
+from . import config, lineage, log, stac
 
 BANDS = ["ndvi", "ndbi", "ndwi", "mndwi", "lst_c", "valid", "water", "lc"]
 DESCRIPTIONS = {
@@ -56,27 +56,28 @@ def _water(mndwi: xr.DataArray, ndvi: xr.DataArray, clear: xr.DataArray) -> xr.D
     by an order of magnitude and the two sensors then disagree. NDVI gates out
     vegetated surfaces, which also have high green reflectance.
     """
-    return (
-        (mndwi > config.WATER_MNDWI_THRESHOLD)
-        & (ndvi < config.WATER_NDVI_MAX)
-        & clear
-    ).astype("float32")
+    return ((mndwi > config.WATER_MNDWI_THRESHOLD) & (ndvi < config.WATER_NDVI_MAX) & clear).astype(
+        "float32"
+    )
 
 
-def _compose(stack: xr.Dataset, clear: xr.DataArray, items: list,
-             collection: str, season: str, year: int) -> tuple[xr.Dataset, float]:
+def _compose(
+    stack: xr.Dataset, items: list, collection: str, season: str, year: int
+) -> tuple[xr.Dataset, float]:
     """Median the index stack over time, then classify water on that median.
 
     `valid` is derived from the median itself: a pixel is usable when at least
     half the clear scenes saw it, which is what "median of clear scenes"
     implicitly promises.
     """
-    combined = xr.Dataset({
-        "ndvi": stack.ndvi.median("time"),
-        "ndbi": stack.ndbi.median("time"),
-        "ndwi": stack.ndwi.median("time"),
-        "mndwi": stack.mndwi.median("time"),
-    })
+    combined = xr.Dataset(
+        {
+            "ndvi": stack.ndvi.median("time"),
+            "ndbi": stack.ndbi.median("time"),
+            "ndwi": stack.ndwi.median("time"),
+            "mndwi": stack.mndwi.median("time"),
+        }
+    )
     if "lst_c" in stack:
         combined["lst_c"] = stack.lst_c.median("time")
 
@@ -94,20 +95,24 @@ def _compose(stack: xr.Dataset, clear: xr.DataArray, items: list,
     # 0.10 to 0.75 in that season. Cloud is still handled: `median` skips
     # cloudy pixels, and `valid` requires an observation at all.
     water = _water(combined.mndwi, combined.ndvi, xr.ones_like(combined.ndvi, dtype=bool))
-    out = xr.Dataset({
-        "ndvi": ndvi,
-        "ndbi": combined.ndbi,
-        "ndwi": combined.ndwi,
-        "mndwi": combined.mndwi,
-        "lst_c": combined.lst_c if "lst_c" in combined else xr.full_like(ndvi, np.nan),
-        "valid": valid,
-        "water": water,
-    })
+    out = xr.Dataset(
+        {
+            "ndvi": ndvi,
+            "ndbi": combined.ndbi,
+            "ndwi": combined.ndwi,
+            "mndwi": combined.mndwi,
+            "lst_c": combined.lst_c if "lst_c" in combined else xr.full_like(ndvi, np.nan),
+            "valid": valid,
+            "water": water,
+        }
+    )
     out.attrs.update(stac.describe(items, collection, season, year))
     return out, float(np.isfinite(ndvi.values).mean())
 
 
-def composite_s2(season: str, year: int, *, days: int | None = None) -> tuple[xr.Dataset, float]:
+def composite_s2(
+    season: str, year: int, *, days: int | None = None
+) -> tuple[xr.Dataset, float, list]:
     items = stac.search(config.S2_COLLECTION, season, year, days=days)
     if not items:
         raise RuntimeError(f"no Sentinel-2 scenes for {season} {year}")
@@ -115,16 +120,21 @@ def composite_s2(season: str, year: int, *, days: int | None = None) -> tuple[xr
     ds = stac.load_s2(items)
     clear = stac.s2_clear(ds.SCL)
 
-    stack = xr.Dataset({
-        "ndvi": _nd(ds.B08, ds.B04).where(clear),
-        "ndbi": _nd(ds.B11, ds.B08).where(clear),
-        "ndwi": _nd(ds.B03, ds.B08).where(clear),
-        "mndwi": _nd(ds.B03, ds.B11).where(clear),
-    })
-    return _compose(stack, clear, items, config.S2_COLLECTION, season, year)
+    stack = xr.Dataset(
+        {
+            "ndvi": _nd(ds.B08, ds.B04).where(clear),
+            "ndbi": _nd(ds.B11, ds.B08).where(clear),
+            "ndwi": _nd(ds.B03, ds.B08).where(clear),
+            "mndwi": _nd(ds.B03, ds.B11).where(clear),
+        }
+    )
+    ds_out, valid_frac = _compose(stack, items, config.S2_COLLECTION, season, year)
+    return ds_out, valid_frac, items
 
 
-def composite_landsat(season: str, year: int, *, days: int | None = None) -> tuple[xr.Dataset, float]:
+def composite_landsat(
+    season: str, year: int, *, days: int | None = None
+) -> tuple[xr.Dataset, float, list]:
     items = stac.search(config.LS_COLLECTION, season, year, days=days)
     if not items:
         raise RuntimeError(f"no Landsat scenes for {season} {year}")
@@ -137,14 +147,17 @@ def composite_landsat(season: str, year: int, *, days: int | None = None) -> tup
     # 0-70 C is a resampling edge or a cloud remnant, not land surface.
     lst_c = lst_c.where((lst_c > 0) & (lst_c < 70))
 
-    stack = xr.Dataset({
-        "ndvi": _nd(ds.nir08, ds.red).where(clear),
-        "ndbi": _nd(ds.swir16, ds.nir08).where(clear),
-        "ndwi": _nd(ds.green, ds.nir08).where(clear),
-        "mndwi": _nd(ds.green, ds.swir16).where(clear),
-        "lst_c": lst_c,
-    })
-    return _compose(stack, clear, items, config.LS_COLLECTION, season, year)
+    stack = xr.Dataset(
+        {
+            "ndvi": _nd(ds.nir08, ds.red).where(clear),
+            "ndbi": _nd(ds.swir16, ds.nir08).where(clear),
+            "ndwi": _nd(ds.green, ds.nir08).where(clear),
+            "mndwi": _nd(ds.green, ds.swir16).where(clear),
+            "lst_c": lst_c,
+        }
+    )
+    ds_out, valid_frac = _compose(stack, items, config.LS_COLLECTION, season, year)
+    return ds_out, valid_frac, items
 
 
 def landcover(ds: xr.Dataset) -> xr.DataArray:
@@ -169,8 +182,7 @@ def finalise(ds: xr.Dataset) -> xr.Dataset:
     ds = ds[BANDS]
     # Keep `valid` as an explicit 0/1 flag and NaN out only the continuous
     # bands, so downstream readers can tell "no data" from "valid, zero".
-    ds = ds.assign({b: ds[b].where(ds.valid == 1)
-                    for b in ("ndvi", "ndbi", "ndwi", "lst_c")})
+    ds = ds.assign({b: ds[b].where(ds.valid == 1) for b in ("ndvi", "ndbi", "ndwi", "lst_c")})
     return ds
 
 
@@ -192,9 +204,20 @@ def write_raster(ds: xr.Dataset, out) -> None:
         ny,
     )
     with rasterio.open(
-        out, "w", driver="GTiff", height=ny, width=nx, count=len(BANDS),
-        dtype="float32", crs=config.AOI_CRS, transform=transform, nodata=np.nan,
-        compress="deflate", tiled=True, blockxsize=256, blockysize=256,
+        out,
+        "w",
+        driver="GTiff",
+        height=ny,
+        width=nx,
+        count=len(BANDS),
+        dtype="float32",
+        crs=config.AOI_CRS,
+        transform=transform,
+        nodata=np.nan,
+        compress="deflate",
+        tiled=True,
+        blockxsize=256,
+        blockysize=256,
         BIGTIFF="IF_SAFER",
     ) as dst:
         for i, name in enumerate(BANDS, start=1):
@@ -207,18 +230,41 @@ def write_raster(ds: xr.Dataset, out) -> None:
 
 
 def build_one(sensor: str, season: str, year: int, *, days: int | None = None) -> dict:
+    log_ = log.get("composites")
     fn = composite_s2 if sensor == "s2" else composite_landsat
-    ds, valid_frac = fn(season, year, days=days)
+
+    log_.info(
+        "loading scenes",
+        extra={"stage": "search", "sensor": sensor, "season": season, "year": year},
+    )
+    ds, valid_frac, items = fn(season, year, days=days)
     ds = finalise(ds)
 
     meta = dict(ds.attrs)
     meta["valid_frac"] = valid_frac
     meta["sensor_flavour"] = sensor
+    meta["bands"] = list(BANDS)
+    meta["method_version"] = config.METHOD_VERSION
 
     out = path(sensor, season, year)
     write_raster(ds, out)
     out.with_suffix(".json").write_text(json.dumps(meta, indent=2, default=str))
+
+    # Lineage is written after the raster: it hashes the file, so the manifest
+    # can never describe a raster that failed to write.
+    lineage.record_composite(sensor, season, year, items, meta, out)
+
     ds.close()
+    log_.info(
+        "composite written",
+        extra={
+            "stage": "write",
+            "sensor": sensor,
+            "season": season,
+            "year": year,
+            "path": str(out),
+        },
+    )
     return meta
 
 
@@ -237,8 +283,7 @@ def open_one(sensor: str, season: str, year: int) -> xr.Dataset:
         tr, crs, nod = src.transform, src.crs, src.nodata
         count = src.count
 
-    names = list(BANDS[:count]) if count == len(BANDS) else \
-        [f"band_{i + 1}" for i in range(count)]
+    names = list(BANDS[:count]) if count == len(BANDS) else [f"band_{i + 1}" for i in range(count)]
     ds = xr.Dataset(
         {b: (("y", "x"), arr[i]) for i, b in enumerate(names)},
         coords={
@@ -251,8 +296,21 @@ def open_one(sensor: str, season: str, year: int) -> xr.Dataset:
     return ds.rio.write_crs(crs)
 
 
-if __name__ == "__main__":
-    import sys
+def main(argv: list[str] | None = None) -> int:
+    """Build one composite: `python -m swuhi.composites s2 dry 2020`."""
+    import argparse
 
-    sensor, season, year = sys.argv[1], sys.argv[2], int(sys.argv[3])
-    print(json.dumps(build_one(sensor, season, year), indent=2, default=str))
+    ap = argparse.ArgumentParser(description="Build one seasonal composite.")
+    ap.add_argument("sensor", choices=["s2", "ls"])
+    ap.add_argument("season", choices=list(config.SEASONS))
+    ap.add_argument("year", type=int)
+    ap.add_argument("--days", type=int, default=None)
+    args = ap.parse_args(argv)
+
+    meta = build_one(args.sensor, args.season, args.year, days=args.days)
+    print(json.dumps(meta, indent=2, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

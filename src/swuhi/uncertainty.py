@@ -16,13 +16,17 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from . import composites, config, stac
+from . import composites, config, log, stac
+
+log_ = log.get("uncertainty")
 
 
 def aoi_spread(season: str, year: int, sensor: str = "s2", days: int = 5) -> dict | None:
     items = stac.search(
         config.S2_COLLECTION if sensor == "s2" else config.LS_COLLECTION,
-        season, year, days=days,
+        season,
+        year,
+        days=days,
     )
     if not items:
         return None
@@ -41,8 +45,12 @@ def aoi_spread(season: str, year: int, sensor: str = "s2", days: int = 5) -> dic
         d = composites._nd(a, b).where(clear)
         per_scene[name] = d.median(dim=["x", "y"]).compute().values
 
-    row = {"sensor": sensor, "season": season, "year": year,
-           "scenes": len(next(iter(per_scene.values())))}
+    row = {
+        "sensor": sensor,
+        "season": season,
+        "year": year,
+        "scenes": len(next(iter(per_scene.values()))),
+    }
     for name, vals in per_scene.items():
         vals = vals[np.isfinite(vals)]
         if vals.size < 2:
@@ -65,7 +73,15 @@ def build(days: int = 5) -> pd.DataFrame:
                 try:
                     r = aoi_spread(season, year, sensor, days=days)
                 except Exception as exc:
-                    print(f"[uncertainty] {sensor} {season} {year}: {exc}")
+                    log_.warning(
+                        f"{sensor} {season} {year}: {type(exc).__name__}: {exc}",
+                        extra={
+                            "stage": "uncertainty",
+                            "sensor": sensor,
+                            "season": season,
+                            "year": year,
+                        },
+                    )
                     continue
                 if r:
                     rows.append(r)
@@ -76,5 +92,11 @@ def build(days: int = 5) -> pd.DataFrame:
     return df
 
 
+def main() -> int:
+    df = build()
+    print(df.to_string(index=False))
+    return 0
+
+
 if __name__ == "__main__":
-    print(build().to_string(index=False))
+    raise SystemExit(main())

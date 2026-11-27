@@ -1,11 +1,11 @@
-from __future__ import annotations
-
 """Cross-sensor agreement: does Sentinel-2 see the same water as Landsat?
 
 Cheap independent check on the 20 m water mask. Written as its own module
 because it consumes two composites and produces one number per pair, which
 makes it easy to inspect when a season disagrees.
 """
+
+from __future__ import annotations
 
 import numpy as np
 import pandas as pd
@@ -55,8 +55,7 @@ def compare(season: str, year: int) -> dict | None:
 
 
 def build() -> pd.DataFrame:
-    rows = [r for s in config.SEASONS for y in config.YEARS
-            if (r := compare(s, y)) is not None]
+    rows = [r for s in config.SEASONS for y in config.YEARS if (r := compare(s, y)) is not None]
     df = pd.DataFrame(rows)
     if not df.empty:
         df.to_csv(config.STATS / "cross_sensor.csv", index=False)

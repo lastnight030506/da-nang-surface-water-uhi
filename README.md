@@ -5,6 +5,18 @@ fast-growing Vietnamese coastal city: **land surface temperature** (where the
 city heats up) and **seasonal surface water** (where water appears and
 disappears between the dry and wet monsoon).
 
+| | |
+|---|---|
+| **Data** | Sentinel-2 L2A + Landsat 8/9 C2 L2, 2020 and 2026, dry and wet season — 8 composites, 46–57 scenes each |
+| **Stack** | Python 3.12, `pystac-client`, `odc-stac`, `xarray`/`dask`, `rasterio`, `GeoPandas`, PostGIS, `matplotlib`, `folium` |
+| **Engineering** | installable package, typed, ruff+mypy clean, 53 offline tests, Docker, CI, per-composite data lineage with SHA-256 |
+| **Headline** | Dry-season land surface temperature rose **0.6–2.4 °C** across the five inland districts while the two coastal, tree-covered districts cooled ~1 °C |
+
+Six measurement traps were found and fixed during the work — a per-scene
+Sentinel-2 reflectance offset, MGRS tile splitting, an out-of-range NDBI, a
+turbidity-dependent water index, an unstable per-scene vote, and unmasked
+ocean. Each is documented below with the number that exposed it.
+
 <!-- MAPS:START -->
 ![Land surface temperature, dry season](maps/lst_dry_2020_vs_2026.png)
 
@@ -22,6 +34,19 @@ disappears between the dry and wet monsoon).
 
 *The indices the classes are derived from, so the classification can be checked against its inputs rather than trusted. NDWI and mNDWI are shown side by side because that comparison is what motivated the water rule.*
 <!-- MAPS:END -->
+
+### Run it
+
+```bash
+make install && make up     # venv, dependencies, PostGIS on :55432
+.venv/bin/swuhi             # ~30 min, network-bound; ~9 s from cached rasters
+make check                  # ruff + mypy + 54 tests, what CI runs
+```
+
+`docker compose run --rm pipeline` does the same in a container. A partial run
+(`--only s2_dry_2020`) resumes; a finished run re-derives every table and
+figure from cached rasters in under ten seconds.
+
 
 ## What this measures
 
@@ -198,33 +223,56 @@ makes the warp raise — `stac._drop_broken` drops those granules.
 
 ## Reproduce
 
+The package is installable, so there is no `PYTHONPATH` juggling:
+
 ```bash
-uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -r requirements.txt
+make install          # venv + requirements + package with dev extras
+make up               # PostGIS on :55432
+.venv/bin/swuhi       # full pipeline
+```
 
-docker run -d --name swuhi-pg -p 55432:5432 \
-  -e POSTGRES_PASSWORD=swuhi -e POSTGRES_DB=swuhi imresamu/postgis:16-3.4
+`make check` runs exactly what CI runs: `ruff`, `mypy`, `pytest`. The whole
+stack is also containerised:
 
-PYTHONPATH=src .venv/bin/python -m swuhi.pipeline
+```bash
+docker compose run --rm pipeline                      # full run
+docker compose run --rm pipeline --skip-composites    # reuse rasters on disk
 ```
 
 Roughly 5 minutes per Sentinel-2 composite and 2–6 for Landsat; the time is
-network-bound on COG reads, not CPU. `--only s2_dry_2020` builds a single
-composite, and anything already on disk is skipped, so an interrupted run
-resumes. `PYTHONPATH=src .venv/bin/python -m pytest tests -q` runs the test
-suite (23 tests, no network or database needed).
+network-bound on COG reads, not CPU. `--only s2_dry_2020` builds one composite
+and anything already on disk is skipped, so an interrupted run resumes.
+`--fail-fast` turns a recorded stage error into a non-zero exit for CI.
+
+### What the engineering layer guarantees
+
+| concern | how it is handled |
+|---|---|
+| reproducibility | pinned `requirements.txt`, `pyproject.toml`, Dockerfile, compose file; `make install` then `swuhi` |
+| provenance | every composite writes `data/lineage/{sensor}_{season}_{year}.json`: exact STAC item IDs, cloud cover, processing baseline, thresholds in force, `METHOD_VERSION`, and a SHA-256 of the raster |
+| transient failures | STAC search, SAS signing and COG reads retry with linear backoff; programming errors are re-raised immediately rather than retried |
+| observability | structured logging with timestamps and stage names; `LOG_FORMAT=json` for a scheduler, `LOG_LEVEL` to quieten it; runtime warnings eliminated so CI logs stay legible |
+| configuration | no credentials in source — `SWUHI_DB_*` / `SWUHI_DB_URL` env vars, documented in `.env.example` |
+| database idempotency | `sql/schema.sql` is re-runnable; `db.run()` truncates and reloads, so a second run cannot double-count |
+| static analysis | `ruff` (E,F,I,UP,B,SIM,ARG,PTH,RUF) and `mypy` clean across `src` |
+| tests | 54 tests, offline, 42% line coverage; index algebra, offset rules, rasteriser, cross-sensor agreement, lineage, retry policy and pipeline control flow |
+
+`METHOD_VERSION` in `config.py` is bumped whenever a threshold or the grid
+changes, so an old raster can always be traced to the code that produced it.
 
 Outputs:
 
 ```
-data/vectors/districts.geojson              districts + AOI
-data/composites/{sensor}_{season}_{year}.tif 8-band composites, one shared grid
-data/stats/district_stats.csv               per-district table
-data/stats/change_2020_2026.csv             deltas
-data/stats/cross_sensor.csv                 S2 vs Landsat water agreement
-data/stats/built_sensitivity.csv            built-up area across NDBI cuts
-data/stats/within_season_spread.csv         scene-to-scene spread (noise floor)
-maps/*.png, maps/interactive.html           figures
+data/vectors/districts.geojson                districts + AOI
+data/composites/{sensor}_{season}_{year}.tif  8-band composites, one shared grid
+data/lineage/*.json                          per-composite provenance + hashes
+data/stats/district_stats.csv                per-district table
+data/stats/change_2020_2026.csv              deltas
+data/stats/cross_sensor.csv                  S2 vs Landsat water agreement
+data/stats/built_sensitivity.csv             built-up area across NDBI cuts
+data/stats/within_season_spread.csv          scene-to-scene spread (noise floor)
+data/run_report.json                         last run: stages, timings, errors
+maps/*.png, maps/interactive.html            figures
 ```
 
 PostGIS tables in schema `swuhi`: `districts` (geometry), `composite_meta`,
@@ -236,6 +284,16 @@ FROM swuhi.district_stats s JOIN swuhi.districts d USING (district_id)
 WHERE s.year = 2026 ORDER BY s.sensor, s.season, d.name;
 ```
 
+## Data sources and attribution
+
+| source | provider | licence |
+|---|---|---|
+| Sentinel-2 L2A | ESA / Copernicus, via Microsoft Planetary Computer | Copernicus Sentinel Data Terms — free, attribution required |
+| Landsat Collection 2 Level-2 | USGS / NASA, via Microsoft Planetary Computer | public domain |
+| Administrative boundaries (VNM ADM2, 2020) | geoBoundaries (William & Mary geoLab) | CC BY 3.0 IGO |
+
+Landsat is a joint USGS/NASA programme; the thermal band used for LST is
+USGS Collection 2 Level-2 surface temperature, not a custom retrieval.
 ## Caveats
 
 - **Built-up area is not resolvable as a change at this resolution.** NDBI is a
@@ -285,19 +343,26 @@ derived statistics and figures.
 
 ```
 src/swuhi/
-  config.py       AOI, seasons, thresholds, band definitions
+  config.py       AOI, seasons, thresholds, band definitions, env-based DB URL
+  log.py          structured logging (text or JSON)
   boundaries.py   geoBoundaries download + district/AOI vectors
-  stac.py         STAC search, offset-corrected loads, cloud masks
+  stac.py         STAC search, retry, offset-corrected loads, cloud masks
   composites.py   per-season index composites, water rule, land cover
   zonal.py        rasterise districts, per-district statistics
   crosscheck.py   Sentinel-2 vs Landsat water agreement
   sensitivity.py  built-up area across NDBI thresholds
   uncertainty.py  within-season spread (the noise floor)
+  lineage.py      per-composite provenance, method snapshot, SHA-256
   db.py           PostGIS schema + load + verify
   maps.py         matplotlib panels, folium map
   report.py       fills this README between markers
-  pipeline.py     end-to-end runner
-tests/            23 tests, no network or database required
-sql/schema.sql    PostGIS DDL
-docs/PIPELINE_CONTRACT.md  the raster/table contract every stage obeys
+  pipeline.py     end-to-end runner (console script: `swuhi`)
+tests/
+  test_pipeline.py      index algebra, offsets, water rule, land cover, rasteriser
+  test_analysis.py      composites, zonal statistics, cross-check, report rendering
+  test_operations.py    retry policy, lineage, logging
+  test_pipeline_flow.py stage order, failure policy, resumability
+sql/schema.sql            PostGIS DDL
+docs/PIPELINE_CONTRACT.md the raster/table contract every stage obeys
+Dockerfile, docker-compose.yml, Makefile, .github/workflows/ci.yml
 ```

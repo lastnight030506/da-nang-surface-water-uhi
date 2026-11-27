@@ -58,15 +58,17 @@ def load_composite_meta(eng) -> int:
     rows = []
     for p in sorted(config.COMPOSITES.glob("*.json")):
         meta = json.loads(p.read_text())
-        rows.append({
-            "season": meta["season"],
-            "year": int(meta["year"]),
-            "sensor": meta["sensor"],
-            "scene_count": int(meta["scene_count"]),
-            "window_start": meta["window_start"],
-            "window_end": meta["window_end"],
-            "valid_frac": meta.get("valid_frac"),
-        })
+        rows.append(
+            {
+                "season": meta["season"],
+                "year": int(meta["year"]),
+                "sensor": meta["sensor"],
+                "scene_count": int(meta["scene_count"]),
+                "window_start": meta["window_start"],
+                "window_end": meta["window_end"],
+                "valid_frac": meta.get("valid_frac"),
+            }
+        )
     if not rows:
         return 0
     with eng.begin() as conn:
@@ -80,21 +82,35 @@ def load_composite_meta(eng) -> int:
             rows,
         )
         # `sensor` is stored as the STAC collection id; keep the short form for joins.
-        conn.execute(text("""
+        conn.execute(
+            text("""
             UPDATE swuhi.composite_meta SET sensor = CASE
                 WHEN sensor = 'sentinel-2-l2a' THEN 's2'
                 WHEN sensor = 'landsat-c2-l2' THEN 'ls'
                 ELSE sensor END
-        """))
+        """)
+        )
     return len(rows)
 
 
 def load_stats(eng, df: pd.DataFrame) -> int:
     if df.empty:
         return 0
-    cols = ["district_id", "season", "year", "sensor", "ndvi_mean", "ndbi_mean",
-            "ndwi_mean", "lst_mean_c", "lst_p90_c", "water_km2", "veg_km2",
-            "built_km2", "valid_frac"]
+    cols = [
+        "district_id",
+        "season",
+        "year",
+        "sensor",
+        "ndvi_mean",
+        "ndbi_mean",
+        "ndwi_mean",
+        "lst_mean_c",
+        "lst_p90_c",
+        "water_km2",
+        "veg_km2",
+        "built_km2",
+        "valid_frac",
+    ]
     records = df[cols].replace({float("nan"): None}).to_dict("records")
     with eng.begin() as conn:
         conn.execute(text("TRUNCATE swuhi.district_stats"))
@@ -114,7 +130,8 @@ def load_stats(eng, df: pd.DataFrame) -> int:
 
 def verify(eng) -> pd.DataFrame:
     with eng.begin() as conn:
-        return pd.read_sql(text("""
+        return pd.read_sql(
+            text("""
             SELECT d.name,
                    s.season,
                    s.year,
@@ -129,7 +146,9 @@ def verify(eng) -> pd.DataFrame:
             JOIN swuhi.districts d USING (district_id)
             WHERE s.year = 2026
             ORDER BY s.sensor, s.season, d.name
-        """), conn)
+        """),
+            conn,
+        )
 
 
 def run() -> dict:

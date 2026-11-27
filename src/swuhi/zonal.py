@@ -43,16 +43,6 @@ def district_raster(shape: tuple[int, int], transform: Affine) -> tuple[np.ndarr
     return raster, ids
 
 
-def _masked_stats(values: np.ndarray, mask: np.ndarray, pixel_km2: float) -> dict:
-    vals = values[mask]
-    vals = vals[np.isfinite(vals)]
-    return {
-        "mean": float(vals.mean()) if vals.size else np.nan,
-        "p90": float(np.percentile(vals, 90)) if vals.size else np.nan,
-        "px": int(mask.sum()),
-    }
-
-
 def compute_one(sensor: str, season: str, year: int) -> pd.DataFrame:
     p = composites.path(sensor, season, year)
     if not p.exists():
@@ -82,16 +72,41 @@ def compute_one(sensor: str, season: str, year: int) -> pd.DataFrame:
         if not sel.any():
             continue
         obs = sel & valid
+
+        def band_mean(arr: np.ndarray, observed: np.ndarray = obs) -> float:
+            """Mean over observed pixels; NaN when the band is absent.
+
+            Sentinel-2 composites carry an all-NaN LST band by design, so
+            nanmean on it warns on every district of every scene. Suppressing
+            the warning would hide a real all-NaN band; testing for it first
+            keeps the distinction and keeps CI logs readable.
+
+            `observed` is bound as a default so the closure captures this
+            district's mask rather than the loop variable.
+            """
+            if not observed.any():
+                return np.nan
+            vals = arr[observed]
+            vals = vals[np.isfinite(vals)]
+            return float(vals.mean()) if vals.size else np.nan
+
+        def band_p90(arr: np.ndarray, observed: np.ndarray = obs) -> float:
+            if not observed.any():
+                return np.nan
+            vals = arr[observed]
+            vals = vals[np.isfinite(vals)]
+            return float(np.percentile(vals, 90)) if vals.size else np.nan
+
         row = {
             "district_id": district_id,
             "season": season,
             "year": year,
             "sensor": sensor,
-            "ndvi_mean": float(np.nanmean(ndvi[obs])) if obs.any() else np.nan,
-            "ndbi_mean": float(np.nanmean(ndbi[obs])) if obs.any() else np.nan,
-            "ndwi_mean": float(np.nanmean(ndwi[obs])) if obs.any() else np.nan,
-            "lst_mean_c": float(np.nanmean(lst[obs])) if obs.any() else np.nan,
-            "lst_p90_c": float(np.nanpercentile(lst[obs], 90)) if obs.any() else np.nan,
+            "ndvi_mean": band_mean(ndvi),
+            "ndbi_mean": band_mean(ndbi),
+            "ndwi_mean": band_mean(ndwi),
+            "lst_mean_c": band_mean(lst),
+            "lst_p90_c": band_p90(lst),
             "water_km2": float((water & obs).sum() * pixel_km2),
             "veg_km2": float(((lc == 2) & obs).sum() * pixel_km2),
             "built_km2": float(((lc == 3) & obs).sum() * pixel_km2),

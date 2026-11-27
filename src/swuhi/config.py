@@ -5,6 +5,7 @@ Everything that a reader might want to re-point at a different city lives here.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,7 +17,17 @@ STATS = DATA / "stats"
 MAPS = ROOT / "maps"
 
 for _p in (RAW, COMPOSITES, VECTORS, STATS, MAPS):
-    _p.mkdir(parents=True, exist_ok=True)
+    try:
+        _p.mkdir(parents=True, exist_ok=True)
+    except PermissionError as _exc:
+        # Almost always a container running as a uid that does not own a
+        # bind-mounted data/ or maps/. A bare traceback at import time gives no
+        # hint what to do, and this is the first thing a new user hits.
+        raise PermissionError(
+            f"cannot create output directory {_p}. If you are running in Docker "
+            'with a bind mount, pass --user "$(id -u):$(id -g)" (docker compose '
+            "does this for you via the `user:` key)."
+        ) from _exc
 
 # --------------------------------------------------------------------------
 # Area of interest
@@ -27,7 +38,7 @@ AOI_BBOX = (107.68, 15.85, 108.36, 16.32)  # (west, south, east, north), EPSG:43
 # The analysis grid is derived from the district polygons themselves
 # (boundaries.bbox_4326); AOI_BBOX is only a sanity bound.
 AOI_CRS = "EPSG:32648"  # UTM 48N — metres, right for Da Nang
-RESOLUTION = 20.0       # metres; Sentinel-2 20 m bands drive the analysis grid
+RESOLUTION = 20.0  # metres; Sentinel-2 20 m bands drive the analysis grid
 TARGET_CRS_LATLON = "EPSG:4326"
 
 # --------------------------------------------------------------------------
@@ -47,7 +58,7 @@ SEASONS = {
 # (9 S2 scenes at <20% vs 65 at <80%). The real control is how many overpass
 # *days* are kept — see stac.search.
 MAX_CLOUD_PCT = 60
-MAX_DAYS = 10               # overpass days per composite
+MAX_DAYS = 10  # overpass days per composite
 # Landsat has no tile-splitting problem (one WRS-2 path/row covers the AOI),
 # so a lower cloud cut is affordable and avoids resampling artefacts.
 LS_MAX_CLOUD_PCT = 40
@@ -72,12 +83,12 @@ S2_CLEAR_SCL = (2, 4, 5, 6, 7, 11)
 # Water index. McFeeters NDWI (green/NIR) fails on this coast: Da Nang's
 # turbid river plume and resuspended coastal water carry enough NIR that
 # NDWI stays below zero over open sea. Measured on the wet-2026 composite,
-# NDWI gave Landsat 27 km2 of water where Sentinel-2 gave 398 km2.
+# NDWI gave Landsat 164 km2 of water where mNDWI gave 350 km2.
 # mNDWI (green/SWIR, Xu 2006) is sediment-tolerant and the two sensors agree on
 # it over open sea (+0.47 vs +0.42) and in the Han river corridor.
 WATER_INDEX = "mndwi"
 WATER_MNDWI_THRESHOLD = 0.10
-WATER_NDVI_MAX = 0.30       # exclude vegetated (floating / riparian) surfaces
+WATER_NDVI_MAX = 0.30  # exclude vegetated (floating / riparian) surfaces
 BUILT_NDBI_THRESHOLD = 0.0  # bare soil also crosses 0; see README caveat
 VEG_NDVI_THRESHOLD = 0.4
 
@@ -90,4 +101,29 @@ KELVIN = 273.15
 # --------------------------------------------------------------------------
 # Database
 # --------------------------------------------------------------------------
-DB_URL = "postgresql+psycopg://postgres:swuhi@127.0.0.1:55432/swuhi"
+# Credentials never live in source. Set SWUHI_DB_URL to override the whole
+# DSN, or the individual SWUHI_DB_* parts. The default below matches the
+# throwaway container in the README and is not a secret.
+DB_URL = os.environ.get(
+    "SWUHI_DB_URL",
+    "postgresql+psycopg://{user}:{password}@{host}:{port}/{name}".format(
+        user=os.environ.get("SWUHI_DB_USER", "postgres"),
+        password=os.environ.get("SWUHI_DB_PASSWORD", "swuhi"),
+        host=os.environ.get("SWUHI_DB_HOST", "127.0.0.1"),
+        port=os.environ.get("SWUHI_DB_PORT", "55432"),
+        name=os.environ.get("SWUHI_DB_NAME", "swuhi"),
+    ),
+)
+
+# --------------------------------------------------------------------------
+# Runtime
+# --------------------------------------------------------------------------
+# Bump this whenever a threshold, grid or method changes. It is written into
+# every composite's metadata so an old raster can be traced to the code that
+# made it.
+METHOD_VERSION = "1.0.0"
+
+# Retries for network reads. Planetary Computer occasionally returns 5xx or a
+# stale SAS token; a transient failure should not abort a 4-minute composite.
+NETWORK_RETRIES = 3
+NETWORK_BACKOFF_S = 2.0

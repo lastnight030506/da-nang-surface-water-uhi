@@ -14,17 +14,61 @@ Two traps this module exists to handle correctly:
 
 from __future__ import annotations
 
+import time
+from functools import wraps
+
 import numpy as np
 import odc.stac
-import pystac_client
 import planetary_computer as pc
+import pystac_client
 import xarray as xr
 
-from . import boundaries, config
+from . import boundaries, config, log
+
+log_ = log.get("stac")
 
 
 def client() -> pystac_client.Client:
     return pystac_client.Client.open(config.STAC_URL)
+
+
+def retry(times: int | None = None, backoff: float | None = None):
+    """Retry a network-bound call on transient failure.
+
+    A composite reads 20-50 remote COGs over several minutes; a single 5xx, a
+    dropped TLS connection or an expired SAS token should cost seconds, not the
+    whole run. Errors that are clearly our fault (bad query, missing asset) are
+    re-raised immediately rather than retried.
+    """
+    times = times or config.NETWORK_RETRIES
+    backoff = backoff if backoff is not None else config.NETWORK_BACKOFF_S
+
+    def decorate(fn):
+        @wraps(fn)
+        def wrapper(*args, **kwargs):
+            last: Exception | None = None
+            for attempt in range(1, times + 1):
+                try:
+                    return fn(*args, **kwargs)
+                except (KeyError, ValueError, AttributeError):
+                    raise  # programming errors, not transient
+                except Exception as exc:
+                    last = exc
+                    if attempt == times:
+                        break
+                    wait = backoff * attempt
+                    log_.warning(
+                        f"{fn.__name__} failed ({type(exc).__name__}), "
+                        f"retry {attempt}/{times - 1} in {wait:.0f}s",
+                        extra={"stage": "retry"},
+                    )
+                    time.sleep(wait)
+            assert last is not None
+            raise last
+
+        return wrapper
+
+    return decorate
 
 
 def window(season: str, year: int) -> tuple[str, str]:
@@ -63,11 +107,32 @@ def _drop_broken(items: list, band: str) -> list:
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         ok = list(pool.map(lambda i: _has_crs(i, band), items))
-    return [i for i, keep in zip(items, ok) if keep]
+    return [i for i, keep in zip(items, ok, strict=True) if keep]
 
 
-def search(collection: str, season: str, year: int, *, max_cloud: int | None = None,
-           days: int | None = None) -> list:
+@retry()
+def _search_items(collection: str, bbox, when: str, query: dict) -> list:
+    return list(
+        client()
+        .search(
+            collections=[collection],
+            bbox=list(bbox),
+            datetime=when,
+            query=query,
+            max_items=1000,
+        )
+        .items()
+    )
+
+
+def search(
+    collection: str,
+    season: str,
+    year: int,
+    *,
+    max_cloud: int | None = None,
+    days: int | None = None,
+) -> list:
     """All granules from the clearest overpasses of the season.
 
     Grouped by calendar day, not by datatake or by granule. Da Nang straddles
@@ -86,13 +151,8 @@ def search(collection: str, season: str, year: int, *, max_cloud: int | None = N
     q = {"eo:cloud_cover": {"lt": max_cloud or default_cloud}, **platform}
 
     items = [
-        i for i in client().search(
-            collections=[collection],
-            bbox=list(boundaries.bbox_4326()),
-            datetime=f"{start}/{end}",
-            query=q,
-            max_items=1000,
-        ).items()
+        i
+        for i in _search_items(collection, boundaries.bbox_4326(), f"{start}/{end}", q)
         if _usable(collection, i)
     ]
 
@@ -110,11 +170,32 @@ def search(collection: str, season: str, year: int, *, max_cloud: int | None = N
 
 
 def geobox():
-    from odc.geo.geobox import GeoBox
     from odc.geo import CRS
+    from odc.geo.geobox import GeoBox
 
-    return GeoBox.from_bbox(boundaries.bbox_utm(), CRS(config.AOI_CRS),
-                            resolution=config.RESOLUTION)
+    return GeoBox.from_bbox(
+        boundaries.bbox_utm(), CRS(config.AOI_CRS), resolution=config.RESOLUTION
+    )
+
+
+def _signed(items: list) -> list:
+    """Sign each item's assets with a fresh SAS token.
+
+    Tokens last about an hour, so signing must happen at read time; a manifest
+    that cached signed hrefs would fail on replay.
+    """
+    return [pc.sign(_normalise(i)) for i in items]
+
+
+@retry()
+def _load(signed_items: list, bands: list[str]) -> xr.Dataset:
+    return odc.stac.load(
+        signed_items,
+        bands=bands,
+        geobox=geobox(),
+        chunks={"x": 1024, "y": 1024},
+        groupby="solar_day",
+    )
 
 
 def _s2_offset(item) -> float:
@@ -138,8 +219,7 @@ def _normalise(item):
     """
     props = item.properties
     code = props.get("proj:code") or props.get("proj:epsg")
-    epsg = (int(code.split(":")[1]) if isinstance(code, str) and code.startswith("EPSG:")
-            else code)
+    epsg = int(code.split(":")[1]) if isinstance(code, str) and code.startswith("EPSG:") else code
     if epsg is None:
         return item
     for asset in item.assets.values():
@@ -162,13 +242,7 @@ def load_s2(items: list, bands: list[str] | None = None) -> xr.Dataset:
 
     parts = []
     for offset, group in groups.items():
-        ds = odc.stac.load(
-            [pc.sign(_normalise(i)) for i in group],
-            bands=bands,
-            geobox=geobox(),
-            chunks={"x": 1024, "y": 1024},
-            groupby="solar_day",
-        )
+        ds = _load(_signed(group), bands=bands)
         refl = {}
         for b in bands:
             if b == "SCL":
@@ -188,19 +262,25 @@ def load_s2(items: list, bands: list[str] | None = None) -> xr.Dataset:
 
 def load_landsat(items: list, bands: list[str] | None = None) -> xr.Dataset:
     bands = bands or config.LS_BANDS
-    ds = odc.stac.load(
-        [pc.sign(_normalise(i)) for i in items],
-        bands=bands,
-        geobox=geobox(),
-        chunks={"x": 1024, "y": 1024},
-        groupby="solar_day",
-    )
+    ds = _load(_signed(items), bands=bands)
     # Reflectance scale/offset are published in raster:bands and are NOT applied
     # by the reader; thermal uses its own, much larger, offset.
-    scales = {"red": 2.75e-05, "blue": 2.75e-05, "green": 2.75e-05, "nir08": 2.75e-05,
-              "swir16": 2.75e-05, "swir22": 2.75e-05}
-    offsets = {"red": -0.2, "blue": -0.2, "green": -0.2, "nir08": -0.2,
-               "swir16": -0.2, "swir22": -0.2}
+    scales = {
+        "red": 2.75e-05,
+        "blue": 2.75e-05,
+        "green": 2.75e-05,
+        "nir08": 2.75e-05,
+        "swir16": 2.75e-05,
+        "swir22": 2.75e-05,
+    }
+    offsets = {
+        "red": -0.2,
+        "blue": -0.2,
+        "green": -0.2,
+        "nir08": -0.2,
+        "swir16": -0.2,
+        "swir22": -0.2,
+    }
 
     out = {}
     for b in bands:
@@ -226,8 +306,8 @@ def ls_clear(qa: xr.DataArray) -> xr.DataArray:
     """Landsat Collection 2 QA_PIXEL: keep pixels flagged clear, drop fill and
     the dilated-cloud / cirrus / cloud / shadow bits."""
     q = qa.fillna(0).astype("uint16")
-    no_obstruction = (q & 0b11110) == 0        # bits 1-4: dilated, cirrus, cloud, shadow
-    return ((q & 0b1000000) != 0) & no_obstruction   # bit 6: clear
+    no_obstruction = (q & 0b11110) == 0  # bits 1-4: dilated, cirrus, cloud, shadow
+    return ((q & 0b1000000) != 0) & no_obstruction  # bit 6: clear
 
 
 def s2_clear(scl: xr.DataArray) -> xr.DataArray:
@@ -245,6 +325,9 @@ def describe(items: list, collection: str, season: str, year: int) -> dict:
         "window_end": end,
         "first_scene": min((i.datetime for i in items), default=None),
         "last_scene": max((i.datetime for i in items), default=None),
-        "cloud_pct_median": float(np.median([i.properties.get("eo:cloud_cover", np.nan)
-                                             for i in items])) if items else None,
+        "cloud_pct_median": float(
+            np.median([i.properties.get("eo:cloud_cover", np.nan) for i in items])
+        )
+        if items
+        else None,
     }
