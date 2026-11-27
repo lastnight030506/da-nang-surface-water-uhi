@@ -35,18 +35,8 @@ ocean. Each is documented below with the number that exposed it.
 *The indices the classes are derived from, so the classification can be checked against its inputs rather than trusted. NDWI and mNDWI are shown side by side because that comparison is what motivated the water rule.*
 <!-- MAPS:END -->
 
-### Run it
-
-```bash
-make install && make up     # venv, dependencies, PostGIS on :55432
-.venv/bin/swuhi             # ~30 min, network-bound; ~9 s from cached rasters
-make check                  # ruff + mypy + 54 tests, what CI runs
-```
-
-`docker compose run --rm pipeline` does the same in a container. A partial run
-(`--only s2_dry_2020`) resumes; a finished run re-derives every table and
-figure from cached rasters in under ten seconds.
-
+Quick start: `make install && make up && .venv/bin/swuhi`, or
+`docker compose run --rm pipeline`. See [Reproduce](#reproduce) for detail.
 
 ## What this measures
 
@@ -294,6 +284,11 @@ WHERE s.year = 2026 ORDER BY s.sensor, s.season, d.name;
 
 Landsat is a joint USGS/NASA programme; the thermal band used for LST is
 USGS Collection 2 Level-2 surface temperature, not a custom retrieval.
+
+Access is keyless: assets are cloud-optimised GeoTIFFs read over HTTPS with
+short-lived SAS tokens (signed per request, never cached). Nothing is
+redistributed here except derived statistics and figures.
+
 ## Caveats
 
 - **Built-up area is not resolvable as a change at this resolution.** NDBI is a
@@ -330,14 +325,6 @@ USGS Collection 2 Level-2 surface temperature, not a custom retrieval.
 - **20 m is the analysis grid for all sensors**, so Landsat's 30 m reflectance
   and thermal are resampled up. This keeps the sensors pixel-aligned for the
   cross-check at the cost of Landsat's native sharpness.
-
-## Data
-
-Sentinel-2 L2A and Landsat Collection 2 Level-2 via the Microsoft Planetary
-Computer STAC API (`planetarycomputer.microsoft.com/api/stac/v1`). No API key;
-assets are read as cloud-optimised GeoTIFFs over HTTPS with short-lived SAS
-tokens. Boundaries from geoBoundaries. Nothing is redistributed here except
-derived statistics and figures.
 
 ## Layout
 
