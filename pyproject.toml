@@ -46,7 +46,8 @@ dev = ["pytest>=8.0", "pytest-cov>=5.0", "ruff>=0.6", "mypy>=1.11"]
 swuhi = "swuhi.pipeline:main"
 
 [project.urls]
-Homepage = "https://github.com/example/swuhi"
+Homepage = "https://github.com/lastnight030506/da-nang-surface-water-uhi"
+Issues = "https://github.com/lastnight030506/da-nang-surface-water-uhi/issues"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
