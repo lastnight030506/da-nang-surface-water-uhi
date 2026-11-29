@@ -245,6 +245,7 @@ and anything already on disk is skipped, so an interrupted run resumes.
 | configuration | no credentials in source — `SWUHI_DB_*` / `SWUHI_DB_URL` env vars, documented in `.env.example` |
 | database idempotency | `sql/schema.sql` is re-runnable; `db.run()` truncates and reloads, so a second run cannot double-count |
 | static analysis | `ruff` (E,F,I,UP,B,SIM,ARG,PTH,RUF) and `mypy` clean across `src` |
+| CI | `.github/workflows/ci.yml` in the repo history: ruff, mypy, pytest with a coverage gate, plus a PostGIS smoke job that asserts the schema loads and the committed figures regenerate byte-identically |
 | tests | 54 tests, offline, 42% line coverage; index algebra, offset rules, rasteriser, cross-sensor agreement, lineage, retry policy and pipeline control flow |
 
 `METHOD_VERSION` in `config.py` is bumped whenever a threshold or the grid
