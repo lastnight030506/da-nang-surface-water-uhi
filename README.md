@@ -9,7 +9,7 @@ disappears between the dry and wet monsoon).
 |---|---|
 | **Data** | Sentinel-2 L2A + Landsat 8/9 C2 L2, 2020 and 2026, dry and wet season — 8 composites, 46–57 scenes each |
 | **Stack** | Python 3.12, `pystac-client`, `odc-stac`, `xarray`/`dask`, `rasterio`, `GeoPandas`, PostGIS, `matplotlib`, `folium` |
-| **Engineering** | installable package, typed, ruff+mypy clean, 53 offline tests, Docker, CI, per-composite data lineage with SHA-256 |
+| **Engineering** | installable package, typed, ruff+mypy clean, 54 offline tests, Docker, CI, per-composite data lineage with SHA-256 |
 | **Headline** | Dry-season land surface temperature rose **0.6–2.4 °C** across the five inland districts while the two coastal, tree-covered districts cooled ~1 °C |
 
 Six measurement traps were found and fixed during the work — a per-scene

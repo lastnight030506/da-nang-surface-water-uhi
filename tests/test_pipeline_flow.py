@@ -121,6 +121,11 @@ def test_existing_composite_is_reused_unless_forced(monkeypatch, tmp_path):
     monkeypatch.setattr(pipeline, "SENSORS", ("s2",))
     monkeypatch.setattr(config, "SEASONS", {"dry": ((2, 1), (4, 30))})
     monkeypatch.setattr(config, "YEARS", (2020,))
+    # Without this the cache probe reads the real (gitignored) data/composites/,
+    # so the test only passed on a machine that had run the pipeline before.
+    monkeypatch.setattr(
+        pipeline.composites, "path", lambda s, se, y: tmp_path / f"{s}_{se}_{y}.tif"
+    )
 
     built = []
     monkeypatch.setattr(
