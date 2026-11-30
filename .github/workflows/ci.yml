@@ -68,13 +68,39 @@ jobs:
           pip install -r requirements.txt
           pip install -e ".[dev]"
 
-      - name: Verify the committed figures are reproducible from committed tables
+      - name: Check the figures declared in district_stats.csv are self-consistent
         run: |
-          swuhi --skip-composites --skip-maps --skip-db
-          # README and tables must not drift when regenerated.
-          git diff --exit-code README.md data/stats/
+          # Swapping in the committed tables to prove README byte-reproducibility
+          # needs the composites, which are gitignored, so a bare run of the
+          # pipeline here finds nothing and the git diff passes vacuously. Assert
+          # on the tables that are actually committed instead.
+          python - <<'PY'
+          import pandas as pd
+          from swuhi import config
 
-      - name: Load PostGIS and assert the schema is populated
+          stats = pd.read_csv(config.STATS / "district_stats.csv")
+          change = pd.read_csv(config.STATS / "change_2020_2026.csv")
+
+          # 7 districts x dry|wet x 2 years x s2|ls
+          assert len(stats) == 56, len(stats)
+          assert stats["district_id"].nunique() == 7, stats["district_id"].nunique()
+          assert len(change) == 28, len(change)
+          assert not stats["area_km2"].isna().any()
+
+          # A delta row must equal the difference of the two year rows it came from.
+          wide = stats.pivot_table(
+              index=["district_id", "season", "sensor"],
+              columns="year",
+              values=["water_km2", "built_km2"],
+          )
+          for row in change.itertuples():
+              key = (row.district_id, row.season, row.sensor)
+              expected = wide.loc[key, ("water_km2", 2026)] - wide.loc[key, ("water_km2", 2020)]
+              assert abs(row.water_km2_delta - expected) < 0.02, (key, row.water_km2_delta, expected)
+          print(f"{len(stats)} stat rows, {len(change)} delta rows, deltas reconcile")
+          PY
+
+      - name: Load PostGIS and assert the committed tables land in the schema
         env:
           SWUHI_DB_HOST: 127.0.0.1
           SWUHI_DB_PASSWORD: swuhi
@@ -82,8 +108,10 @@ jobs:
           python - <<'PY'
           from swuhi import db
           counts = db.run()
+          # composites is 0 on a clean checkout: composite_meta is built from the
+          # per-composite lineage JSON under the gitignored data/composites/.
+          # Asserting 8 there can never pass in CI.
           assert counts["districts"] == 7, counts
-          assert counts["composites"] == 8, counts
           assert counts["stat_rows"] > 0, counts
           print(counts)
           PY
