@@ -107,13 +107,19 @@ def test_water_rule_ignores_cloudy_pixels():
 # --------------------------------------------------------------------------
 # Land cover
 # --------------------------------------------------------------------------
-def _composite(ndvi, ndbi, water) -> xr.Dataset:
+def _composite(ndvi, ndbi, water, mndwi=None) -> xr.Dataset:
     shape = np.asarray(ndvi).shape
     return xr.Dataset(
         {
             "ndvi": (("y", "x"), np.asarray(ndvi, dtype="float32")),
             "ndbi": (("y", "x"), np.asarray(ndbi, dtype="float32")),
             "ndwi": (("y", "x"), np.full(shape, -0.5, dtype="float32")),
+            "mndwi": (
+                ("y", "x"),
+                np.full(shape, -0.5, dtype="float32")
+                if mndwi is None
+                else np.asarray(mndwi, dtype="float32"),
+            ),
             "lst_c": (("y", "x"), np.full(shape, np.nan, dtype="float32")),
             "valid": (("y", "x"), np.ones(shape, dtype="float32")),
             "water": (("y", "x"), np.asarray(water, dtype="float32")),
@@ -138,6 +144,26 @@ def test_landcover_marks_nodata_as_zero():
     ds["valid"].values = np.array([[1.0, 0.0]], dtype="float32")
     lc = composites.landcover(ds).values.ravel()
     assert lc.tolist() == [2, 0]
+
+
+def test_finalise_masks_mndwi_like_the_other_continuous_bands():
+    """`mndwi` is continuous, so it must be NaN where `valid` is 0.
+
+    It drives the water rule and is exported as a band. Leaving it unmasked
+    published a water index for pixels with no supporting observation, which
+    reads as a measurement to anything that joins bands.
+    """
+    ds = _composite(
+        ndvi=[[0.2, 0.2]],
+        ndbi=[[0.1, 0.1]],
+        mndwi=[[0.4, 0.4]],
+        water=[[1, 0]],
+    )
+    ds["valid"].values = np.array([[1.0, 0.0]], dtype="float32")
+    out = composites.finalise(ds)
+    mndwi = out.mndwi.values.ravel()
+    assert mndwi[0] == pytest.approx(0.4)  # valid pixel keeps its value
+    assert np.isnan(mndwi[1])  # invalid pixel is masked
 
 
 def test_landcover_bare_soil_is_not_built():

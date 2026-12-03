@@ -12,6 +12,21 @@ env:
 jobs:
   lint-and-test:
     runs-on: ubuntu-latest
+    # The schema/view tests need a real PostGIS; without this service they skip,
+    # and a skipped constraint test proves nothing. Port matches pipeline-smoke
+    # so one DSN convention covers both jobs.
+    services:
+      postgres:
+        image: imresamu/postgis:16-3.4
+        env:
+          POSTGRES_PASSWORD: swuhi
+          POSTGRES_DB: swuhi
+        ports: ["55432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     steps:
       - uses: actions/checkout@v4
 
@@ -33,9 +48,13 @@ jobs:
         run: mypy src
 
       - name: Test
-        # Gate sits just under current coverage (42%) so real regressions fail
-        # without demanding that matplotlib and PostGIS paths be faked.
-        run: pytest --cov=swuhi --cov-report=term-missing --cov-fail-under=40
+        # Gate sits just under current coverage (51%) so a real regression fails
+        # without demanding that the matplotlib map renderers be faked. The
+        # PostGIS-backed schema tests run here too: the service above provides
+        # the database they need, so they are not skipped.
+        env:
+          SWUHI_TEST_DB_URL: postgresql+psycopg://postgres:swuhi@localhost:55432/swuhi
+        run: pytest --cov=swuhi --cov-report=term-missing --cov-fail-under=50
 
   pipeline-smoke:
     # Proves the documented end-to-end path works on a clean checkout, with no

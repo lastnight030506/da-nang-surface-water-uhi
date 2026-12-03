@@ -182,7 +182,12 @@ def finalise(ds: xr.Dataset) -> xr.Dataset:
     ds = ds[BANDS]
     # Keep `valid` as an explicit 0/1 flag and NaN out only the continuous
     # bands, so downstream readers can tell "no data" from "valid, zero".
-    ds = ds.assign({b: ds[b].where(ds.valid == 1) for b in ("ndvi", "ndbi", "ndwi", "lst_c")})
+    # `mndwi` belongs here: it is a continuous index in BANDS, and leaving it
+    # unmasked exported water-index values in pixels whose sibling bands are
+    # NaN, so a consumer joining bands saw a value with no supporting data.
+    ds = ds.assign(
+        {b: ds[b].where(ds.valid == 1) for b in ("ndvi", "ndbi", "ndwi", "mndwi", "lst_c")}
+    )
     return ds
 
 

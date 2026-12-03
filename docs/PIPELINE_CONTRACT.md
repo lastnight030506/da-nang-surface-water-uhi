@@ -9,6 +9,7 @@ name means changing this file first.
 |---|---|---|
 | `districts.geojson` | EPSG:4326 | one `MultiPolygon` feature per district |
 | `aoi.geojson` | EPSG:4326 | single feature, union of all districts |
+| `districts.parquet` | EPSG:4326 (GeoParquet 1.1) | the same features, geometry as WKB |
 
 `districts.geojson` properties (all strings except `area_km2`):
 
@@ -18,6 +19,14 @@ name means changing this file first.
 | `name` | source `shapeName`, e.g. `Hai Chau` |
 | `parent` | ADM1 name, `Đà Nẵng` |
 | `area_km2` | polygon area in EPSG:32648, km² |
+
+`districts.parquet` carries the same columns with real Arrow types (`district_id`
+as a string, `area_km2` as a double) and a `geo` metadata key declaring
+`primary_column: geometry`, `encoding: WKB` and an `OGC:CRS84` CRS. It is written
+**beside** the GeoJSON, never instead of it: the JSON files are the published
+contract and existing consumers keep working. A projected input is reprojected to
+EPSG:4326 before writing, rather than being labelled. The writer refuses an empty
+layer or one with no CRS.
 
 ## Composites — `data/composites/{sensor}_{season}_{year}.tif`
 
@@ -58,6 +67,29 @@ truth for thresholds is `swuhi/config.py`.
 `district_stats.csv` columns: `district_id, season, year, sensor, ndvi_mean,
 ndbi_mean, ndwi_mean, lst_mean_c, lst_p90_c, water_km2, veg_km2, built_km2,
 valid_frac, area_km2`.
+
+Each of `district_stats`, `change_2020_2026` and `cross_sensor` is also written
+as `<name>.parquet` (zstd) in the same directory, for the same reason as
+`districts.parquet`: typed columns without a text parse. The CSVs remain the
+contract; the Parquet files are a mirror.
+
+## Database — `swuhi` schema
+
+`sql/schema.sql` defines three tables and three analytical views. The views exist
+so a question has one definition instead of one per consumer:
+
+| view | grain | purpose |
+|---|---|---|
+| `v_lst_delta_dry` | district × sensor | dry-season `lst_p90_c` change, 2025 − 2020, null when a year is missing |
+| `v_cross_sensor_agreement` | district × season × year | S2 vs Landsat water area, with `ls_over_s2_ratio` (null, not a divide-by-zero) |
+| `v_composite_quality` | composite | valid fraction plus a `good`/`usable`/`thin` band |
+
+The tables carry `CHECK` constraints for the failures that are otherwise silent:
+`ST_IsValid` and `NOT ST_IsEmpty` on the geometry, a positive district area,
+an index inside `[-1, 1]`, a non-negative class area, `valid_frac` inside
+`[0, 1]`, `season`/`sensor` in their vocabularies, and an ordered composite
+window. A row that violates one is rejected at load instead of producing a
+plausible-looking number later.
 
 ## Maps — `maps/`
 

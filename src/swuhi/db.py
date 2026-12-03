@@ -29,32 +29,55 @@ def apply_schema(eng) -> None:
 
 def load_districts(eng) -> int:
     gdf = boundaries.load()
+    # Set-based upsert instead of TRUNCATE + one INSERT per row.
+    #
+    # `iterrows()` measured one round trip per district and TRUNCATE made a
+    # re-run dependent on the whole load succeeding: a failure part way through
+    # left the table empty. `district_id` is the primary key, so ON CONFLICT
+    # makes a re-run idempotent and a partial failure leaves the previous rows
+    # intact. Boundaries are re-derived from the shapefile, so a changed
+    # geometry must overwrite the old one rather than be skipped.
+    records = [
+        {
+            "district_id": row["district_id"],
+            "name": row["name"],
+            "parent": row["parent"],
+            "area_km2": float(row["area_km2"]),
+            "wkt": row.geometry.wkt,
+        }
+        for _, row in gdf.iterrows()
+    ]
+    if not records:
+        return 0
     with eng.begin() as conn:
-        conn.execute(text("TRUNCATE swuhi.districts CASCADE"))
-        for _, row in gdf.iterrows():
-            conn.execute(
-                text("""
-                    INSERT INTO swuhi.districts
-                        (district_id, name, parent, area_km2, geom)
-                    VALUES (
-                        :district_id, :name, :parent, :area_km2,
-                        ST_Multi(ST_GeomFromText(:wkt, 4326))
-                    )
-                """),
-                {
-                    "district_id": row["district_id"],
-                    "name": row["name"],
-                    "parent": row["parent"],
-                    "area_km2": float(row["area_km2"]),
-                    "wkt": row.geometry.wkt,
-                },
-            )
-    return len(gdf)
+        conn.execute(
+            text("""
+                INSERT INTO swuhi.districts
+                    (district_id, name, parent, area_km2, geom)
+                VALUES (
+                    :district_id, :name, :parent, :area_km2,
+                    ST_Multi(ST_GeomFromText(:wkt, 4326))
+                )
+                ON CONFLICT (district_id) DO UPDATE SET
+                    name     = EXCLUDED.name,
+                    parent   = EXCLUDED.parent,
+                    area_km2 = EXCLUDED.area_km2,
+                    geom     = EXCLUDED.geom
+            """),
+            records,
+        )
+    return len(records)
 
 
 def load_composite_meta(eng) -> int:
     import json
 
+    # `sensor` is stored short ('s2'/'ls') because it is part of the primary key
+    # and joins the stats table. The lineage JSON carries the full STAC
+    # collection id, so it is normalised here, before the INSERT: normalising
+    # afterwards (as an UPDATE) would insert 'sentinel-2-l2a' as a *second* key
+    # for a composite already stored as 's2' instead of conflicting with it.
+    short = {"sentinel-2-l2a": "s2", "landsat-c2-l2": "ls"}
     rows = []
     for p in sorted(config.COMPOSITES.glob("*.json")):
         meta = json.loads(p.read_text())
@@ -62,7 +85,7 @@ def load_composite_meta(eng) -> int:
             {
                 "season": meta["season"],
                 "year": int(meta["year"]),
-                "sensor": meta["sensor"],
+                "sensor": short.get(meta["sensor"], meta["sensor"]),
                 "scene_count": int(meta["scene_count"]),
                 "window_start": meta["window_start"],
                 "window_end": meta["window_end"],
@@ -72,23 +95,19 @@ def load_composite_meta(eng) -> int:
     if not rows:
         return 0
     with eng.begin() as conn:
-        conn.execute(text("TRUNCATE swuhi.composite_meta"))
         conn.execute(
             text("""
                 INSERT INTO swuhi.composite_meta
                     (season, year, sensor, scene_count, window_start, window_end, valid_frac)
                 VALUES (:season, :year, :sensor, :scene_count, :window_start, :window_end, :valid_frac)
+                ON CONFLICT (season, year, sensor) DO UPDATE SET
+                    scene_count  = EXCLUDED.scene_count,
+                    window_start = EXCLUDED.window_start,
+                    window_end   = EXCLUDED.window_end,
+                    valid_frac   = EXCLUDED.valid_frac,
+                    produced_at  = now()
             """),
             rows,
-        )
-        # `sensor` is stored as the STAC collection id; keep the short form for joins.
-        conn.execute(
-            text("""
-            UPDATE swuhi.composite_meta SET sensor = CASE
-                WHEN sensor = 'sentinel-2-l2a' THEN 's2'
-                WHEN sensor = 'landsat-c2-l2' THEN 'ls'
-                ELSE sensor END
-        """)
         )
     return len(rows)
 
@@ -112,16 +131,23 @@ def load_stats(eng, df: pd.DataFrame) -> int:
         "valid_frac",
     ]
     records = df[cols].replace({float("nan"): None}).to_dict("records")
+    # Upsert on the declared primary key (district_id, season, year, sensor) so a
+    # re-run refreshes the row instead of emptying the table first. The SET clause
+    # is built from `cols` rather than repeated by hand, so it cannot drift from
+    # the INSERT above it.
+    key = ["district_id", "season", "year", "sensor"]
+    updates = ",\n                    ".join(f"{c} = EXCLUDED.{c}" for c in cols if c not in key)
     with eng.begin() as conn:
-        conn.execute(text("TRUNCATE swuhi.district_stats"))
         conn.execute(
-            text("""
+            text(f"""
                 INSERT INTO swuhi.district_stats
                     (district_id, season, year, sensor, ndvi_mean, ndbi_mean, ndwi_mean,
                      lst_mean_c, lst_p90_c, water_km2, veg_km2, built_km2, valid_frac)
                 VALUES (:district_id, :season, :year, :sensor, :ndvi_mean, :ndbi_mean,
                         :ndwi_mean, :lst_mean_c, :lst_p90_c, :water_km2, :veg_km2,
                         :built_km2, :valid_frac)
+                ON CONFLICT (district_id, season, year, sensor) DO UPDATE SET
+                    {updates}
             """),
             records,
         )

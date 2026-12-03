@@ -16,6 +16,9 @@ import json
 import sys
 import time
 from datetime import UTC, datetime
+from pathlib import Path
+
+import pandas as pd
 
 from . import composites, config, crosscheck, db, lineage, log, maps, report, zonal
 
@@ -99,7 +102,35 @@ def run_stats() -> int:
             f"{worst.iou:.2f} ({worst.season} {int(worst.year)})",
             extra={"stage": "crosscheck"},
         )
+
+    # Parquet mirrors go beside the CSV/GeoJSON outputs, never replacing them:
+    # `docs/PIPELINE_CONTRACT.md` promises those filenames to existing consumers.
+    written = write_parquet_mirrors()
+    if written:
+        log_.info(
+            f"{len(written)} parquet file(s)",
+            extra={"stage": "parquet", "files": len(written)},
+        )
     return len(stats)
+
+
+def write_parquet_mirrors() -> list[Path]:
+    """Write the Parquet/GeoParquet view of the outputs already on disk.
+
+    Kept separate from `run_stats` so a Parquet failure cannot be confused with
+    a statistics failure: the tables exist either way, and the caller reports it
+    as its own stage error.
+    """
+    from . import boundaries, parquet
+
+    written = [parquet.export_vectors(boundaries.load(), config.VECTORS)]
+    for name in ("district_stats", "change_2020_2026", "cross_sensor"):
+        path = config.STATS / f"{name}.csv"
+        if path.exists():
+            frame = pd.read_csv(path)
+            if not frame.empty:
+                written.append(parquet.export_table(frame, config.STATS, name))
+    return written
 
 
 def main(argv: list[str] | None = None) -> int:

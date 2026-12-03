@@ -29,6 +29,7 @@ dependencies = [
     "xarray>=2024.1",
     "rioxarray>=0.18",
     "rasterio>=1.4",
+    "pyarrow>=15.0",
     "shapely>=2.0",
     "pyproj>=3.6",
     "matplotlib>=3.9",

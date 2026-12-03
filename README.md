@@ -342,6 +342,7 @@ src/swuhi/
   uncertainty.py  within-season spread (the noise floor)
   lineage.py      per-composite provenance, method snapshot, SHA-256
   db.py           PostGIS schema + load + verify
+  parquet.py      GeoParquet vector export + Parquet table mirrors
   maps.py         matplotlib panels, folium map
   report.py       fills this README between markers
   pipeline.py     end-to-end runner (console script: `swuhi`)
@@ -350,7 +351,12 @@ tests/
   test_analysis.py      composites, zonal statistics, cross-check, report rendering
   test_operations.py    retry policy, lineage, logging
   test_pipeline_flow.py stage order, failure policy, resumability
-sql/schema.sql            PostGIS DDL
+  test_db_payloads.py   upsert payloads: sensor normalisation, NaN -> NULL
+  test_schema_views.py  live PostGIS: analytical views and CHECK constraints
+  test_parquet.py       GeoParquet round-trip, CRS handling, refusals
+  test_stac_offline.py  BOA offsets per baseline, proj:code -> proj:epsg, masks
+  test_zonal_offline.py per-district means, p90 and pixel-area arithmetic
+sql/schema.sql            PostGIS DDL, constraints and analytical views
 docs/PIPELINE_CONTRACT.md the raster/table contract every stage obeys
 Dockerfile, docker-compose.yml, Makefile, .github/workflows/ci.yml
 ```
